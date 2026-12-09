@@ -7,6 +7,8 @@ from sqlalchemy import select
 from database.db import get_session
 
 from models.doctor import Doctor
+from models.op_visit import OPVisit
+from models.ip_admission import IPAdmission
 
 from schemas.doctor_schema import (
     DoctorCreateSchema,
@@ -110,6 +112,11 @@ async def delete_doctor(
             status_code=404,
             detail="Doctor not found"
         )
+
+    op_result = await db.execute(select(OPVisit.id).where(OPVisit.doctor_id == doctor_id).limit(1))
+    ip_result = await db.execute(select(IPAdmission.id).where(IPAdmission.doctor_id == doctor_id).limit(1))
+    if op_result.first() is not None or ip_result.first() is not None:
+        raise HTTPException(status_code=409, detail="Doctor has billing history and cannot be deleted")
 
     await db.delete(doctor)
 

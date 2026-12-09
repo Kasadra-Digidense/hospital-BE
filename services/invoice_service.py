@@ -1,60 +1,111 @@
 # app/services/invoice_service.py
 
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc
+from sqlalchemy import select
 
+from models.doctor import Doctor
 from models.invoice import Invoice
 from models.invoice_room_charge import InvoiceRoomCharge
 from models.invoice_treatment_charge import InvoiceTreatmentCharge
 from models.invoice_additional_charges import InvoiceAdditionalCharge
 from models.invoice_payment import InvoicePayment
+from models.ip_admission import IPAdmission
+from models.op_visit import OPVisit
 from models.patient import Patient
+from models.room import Room
+from models.treatment import Treatment
+from services.numbering_service import (
+    allocate_bill_number,
+    allocate_encounter_number,
+    today_in_kolkata,
+)
 
 
 async def create_invoice_service(payload, db: AsyncSession):
-
     try:
-
-        # =========================
-        # CHECK PATIENT EXISTS
-        # =========================
         patient_result = await db.execute(
             select(Patient).where(Patient.id == payload.patient_id)
         )
-
         patient = patient_result.scalar_one_or_none()
+        if patient is None:
+            raise HTTPException(status_code=404, detail="Patient not found")
 
-        if not patient:
-            return {
-                "success": False,
-                "message": "Patient not found"
-            }
+        if payload.doctor_id is None:
+            raise HTTPException(status_code=422, detail="Doctor is required")
 
-        # =========================
-        # GENERATE BILL NUMBER
-        # =========================
-        last_invoice_result = await db.execute(
-            select(Invoice).order_by(desc(Invoice.id)).limit(1)
+        doctor_result = await db.execute(
+            select(Doctor).where(Doctor.id == payload.doctor_id)
         )
+        doctor = doctor_result.scalar_one_or_none()
+        if doctor is None:
+            raise HTTPException(status_code=404, detail="Doctor not found")
 
-        last_invoice = last_invoice_result.scalar_one_or_none()
+        for room_charge in payload.room_charges:
+            room_result = await db.execute(select(Room).where(Room.id == room_charge.room_id))
+            if room_result.scalar_one_or_none() is None:
+                raise HTTPException(status_code=404, detail="Room not found")
 
-        if last_invoice:
-            next_id = last_invoice.id + 1
+        for treatment_charge in payload.treatment_charges:
+            treatment_result = await db.execute(select(Treatment).where(Treatment.id == treatment_charge.treatment_id))
+            if treatment_result.scalar_one_or_none() is None:
+                raise HTTPException(status_code=404, detail="Treatment not found")
+
+        op_visit = None
+        ip_admission = None
+
+        if payload.billing_type == "OP":
+            visit_date = payload.visit_date or today_in_kolkata()
+            op_number = await allocate_encounter_number(db, "OP", visit_date)
+            op_visit = OPVisit(
+                op_number=op_number,
+                visit_date=visit_date,
+                patient_id=patient.id,
+                doctor_id=doctor.id,
+            )
+            db.add(op_visit)
+            await db.flush()
+            admission_date = None
+            discharge_date = None
+
+        elif payload.billing_type == "IP":
+            if payload.admission_date is None:
+                raise HTTPException(status_code=422, detail="IP admission date is required")
+
+            ip_number = await allocate_encounter_number(db, "IP", payload.admission_date)
+            ip_admission = IPAdmission(
+                ip_number=ip_number,
+                admission_date=payload.admission_date,
+                discharge_date=payload.discharge_date,
+                patient_id=patient.id,
+                doctor_id=doctor.id,
+            )
+            db.add(ip_admission)
+            await db.flush()
+            admission_date = ip_admission.admission_date
+            discharge_date = ip_admission.discharge_date
+
         else:
-            next_id = 1
+            raise HTTPException(status_code=422, detail="Invalid billing type")
 
-        bill_no = f"{next_id:04d}"
+        if op_visit is not None and op_visit.patient_id != patient.id:
+            raise HTTPException(status_code=422, detail="OP visit patient mismatch")
+        if ip_admission is not None and ip_admission.patient_id != patient.id:
+            raise HTTPException(status_code=422, detail="IP admission patient mismatch")
+
+        bill_no = await allocate_bill_number(db)
         
 
         # =========================
         # CREATE MAIN INVOICE
         # =========================
         invoice = Invoice(
-            patient_id=payload.patient_id,
-
-            admission_date=payload.admission_date,
-            discharge_date=payload.discharge_date,
+            patient_id=patient.id,
+            billing_type=payload.billing_type,
+            op_visit_id=op_visit.id if op_visit is not None else None,
+            ip_admission_id=ip_admission.id if ip_admission is not None else None,
+            admission_date=admission_date,
+            discharge_date=discharge_date,
 
             consultant=payload.consultant,
 
@@ -73,9 +124,7 @@ async def create_invoice_service(payload, db: AsyncSession):
         )
 
         db.add(invoice)
-
-        await db.commit()
-        await db.refresh(invoice)
+        await db.flush()
 
         # =========================
         # SAVE ROOM CHARGES
@@ -140,6 +189,7 @@ async def create_invoice_service(payload, db: AsyncSession):
             db.add(payment_obj)
 
         await db.commit()
+        await db.refresh(invoice)
 
         return {
             "success": True,
@@ -150,6 +200,12 @@ async def create_invoice_service(payload, db: AsyncSession):
                 "bill_no": invoice.bill_no,
 
                 "patient_id": invoice.patient_id,
+                "billing_type": invoice.billing_type,
+                "op_visit_id": invoice.op_visit_id,
+                "ip_admission_id": invoice.ip_admission_id,
+                "op_number": op_visit.op_number if op_visit is not None else None,
+                "ip_number": ip_admission.ip_number if ip_admission is not None else None,
+                "visit_date": op_visit.visit_date if op_visit is not None else None,
 
                 "admission_date": invoice.admission_date,
                 "discharge_date": invoice.discharge_date,
@@ -164,11 +220,9 @@ async def create_invoice_service(payload, db: AsyncSession):
             }
         }
 
-    except Exception as e:
-
+    except HTTPException:
         await db.rollback()
-
-        return {
-            "success": False,
-            "detail": str(e)
-        }
+        raise
+    except Exception:
+        await db.rollback()
+        raise HTTPException(status_code=500, detail="Invoice could not be created")

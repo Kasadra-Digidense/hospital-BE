@@ -4,10 +4,12 @@ from sqlalchemy import select
 
 from database.db import get_session
 from models.patient import Patient
+from models.invoice import Invoice
+from models.op_visit import OPVisit
+from models.ip_admission import IPAdmission
 from schemas.patient import PatientCreate, PatientResponse
 
-from datetime import datetime
-import random
+from services.numbering_service import allocate_mrd_number
 
 router = APIRouter(prefix="/patients", tags=["Patients"])
 
@@ -15,49 +17,11 @@ router = APIRouter(prefix="/patients", tags=["Patients"])
 ## Create MRD Number Generator
 ###############################
 async def generate_mrd(db: AsyncSession):
-
-    result = await db.execute(
-        select(Patient).order_by(Patient.id.desc())
-    )
-
-    last_patient = result.scalars().first()
-
-    if not last_patient:
-        return "22001"
-
-    last_mrd = int(last_patient.mrd_number)
-
-    new_mrd = last_mrd + 1
-
-    return str(new_mrd)
+    return await allocate_mrd_number(db)
 
 ################################
 ## Create IP Number Generator
 ###############################
-async def generate_ip_number(db: AsyncSession):
-
-    result = await db.execute(
-        select(Patient).order_by(Patient.id.desc())
-    )
-
-    last_patient = result.scalars().first()
-
-    current_year = datetime.now().year
-
-    if not last_patient or not last_patient.ip_number:
-        return f"{current_year}/1"
-
-    try:
-        last_ip = last_patient.ip_number
-
-        last_serial = int(last_ip.split("/")[-1])
-
-        new_serial = last_serial + 1
-
-        return f"{current_year}/{new_serial}"
-
-    except:
-        return f"{current_year}/1"
     
 ############################################################
 # ➤ C r e a t e    P a t i e n t
@@ -68,7 +32,6 @@ async def create_patient(
     patient: PatientCreate,
     db: AsyncSession = Depends(get_session)
 ):
-    generated_ip = await generate_ip_number(db)
     generated_mrd = await generate_mrd(db)
     
     new_patient = Patient(
@@ -96,7 +59,7 @@ async def create_patient(
 
         # ── Hospital ──
         place=patient.place,
-        ip_number=generated_ip,
+        ip_number=None,
         mrd_number=generated_mrd,
       
         registration_date=patient.registrationDate,
@@ -314,6 +277,12 @@ async def delete_patient(
             status_code=404,
             detail="Patient not found"
         )
+
+    invoice_result = await db.execute(select(Invoice.id).where(Invoice.patient_id == patient_id).limit(1))
+    op_result = await db.execute(select(OPVisit.id).where(OPVisit.patient_id == patient_id).limit(1))
+    ip_result = await db.execute(select(IPAdmission.id).where(IPAdmission.patient_id == patient_id).limit(1))
+    if any(result.first() is not None for result in (invoice_result, op_result, ip_result)):
+        raise HTTPException(status_code=409, detail="Patient has billing history and cannot be deleted")
 
     await db.delete(patient)
 

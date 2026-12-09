@@ -1,4 +1,5 @@
 from sqlalchemy import Column, Integer, String
+from sqlalchemy.orm import relationship
 from models.base import Base
 
 
@@ -34,3 +35,7 @@ class Patient(Base):
     mrd_number = Column(String, nullable=False, unique=True)
     ip_number = Column(String, nullable=True, unique=True)
     registration_date = Column(String, nullable=False)
+
+    invoices = relationship("Invoice", back_populates="patient")
+    op_visits = relationship("OPVisit", back_populates="patient")
+    ip_admissions = relationship("IPAdmission", back_populates="patient")
