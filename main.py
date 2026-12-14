@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from routes import patient, login, treatment, rooms, invoice, doctor
-
+from routes.medical_bill import medicine as medical_medicine
 
 # IMPORTANT: import models so tables register
 from models.patient import Patient
@@ -20,6 +20,9 @@ from models.doctor import Doctor
 from database.db import AsyncSessionLocal, init_db
 from seeders.seed_treatments import seed_treatments
 from seeders.seed_rooms import seed_rooms
+
+from models.medical_bill.medicine import Medicine
+
 
 
 app = FastAPI(
@@ -44,6 +47,7 @@ app.include_router(treatment.router)
 app.include_router(rooms.router)
 app.include_router (invoice.router)
 app.include_router(doctor.router)
+app.include_router(medical_medicine.router)
 
 @app.get("/")
 def root():
