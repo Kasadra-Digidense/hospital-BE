@@ -40,6 +40,34 @@ async def allocate_bill_number(db: AsyncSession) -> str:
     return f"BILL-{result.scalar_one():06d}"
 
 
+async def allocate_medicine_bill_number(
+    db: AsyncSession,
+    business_date: date,
+) -> str:
+    result = await db.execute(
+        text("""
+            INSERT INTO public.medicine_invoice_number_counters
+                (business_year, last_number)
+            VALUES (:business_year, 1)
+            ON CONFLICT (business_year)
+            DO UPDATE
+            SET
+                last_number =
+                    public.medicine_invoice_number_counters.last_number + 1,
+                updated_at = CURRENT_TIMESTAMP
+            RETURNING last_number
+        """),
+        {
+            "business_year": business_date.year,
+        },
+    )
+
+    sequence = result.scalar_one()
+
+    return f"MED-{business_date.year}-{sequence:06d}"
+
+
+
 async def allocate_mrd_number(db: AsyncSession) -> str:
     result = await db.execute(text("SELECT nextval('patient_mrd_seq')::bigint"))
     return f"MRD-{result.scalar_one():06d}"
@@ -47,3 +75,5 @@ async def allocate_mrd_number(db: AsyncSession) -> str:
 
 def today_in_kolkata() -> date:
     return datetime.now(BUSINESS_TIME_ZONE).date()
+
+
