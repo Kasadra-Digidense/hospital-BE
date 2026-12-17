@@ -271,13 +271,20 @@ async def create_medicine_invoice_service(
                 detail="Overall discount cannot exceed the taxable amount.",
             )
 
-        # Grand total after overall discount
-        grand_total = money(
+        # Grand total after overall discount (kept at full precision).
+        unrounded_grand_total = money(
             taxable_total
             - overall_discount_amount
             + cgst_total
             + sgst_total
             + cess_total
+        )
+
+        # Only the final payable amount is rounded, to the nearest whole rupee.
+        # Item amounts and every tax component above keep their precision.
+        grand_total = unrounded_grand_total.quantize(
+            Decimal("1"),
+            rounding=ROUND_HALF_UP,
         )
 
         # -------------------------------------------------
@@ -306,24 +313,23 @@ async def create_medicine_invoice_service(
 
         amount_paid = money(amount_paid)
 
-        if amount_paid > grand_total:
-            raise HTTPException(
-                status_code=400,
-                detail="Payment amount cannot exceed the invoice total.",
-            )
-
+        # Overpayment is allowed, so no upper limit is enforced here. A negative
+        # balance is never stored; the excess is shown separately by the client.
         balance_due = money(
             grand_total - amount_paid
         )
 
-        if amount_paid == grand_total:
-            payment_status = "paid"
+        if balance_due < ZERO:
+            balance_due = ZERO
 
-        elif amount_paid == ZERO:
+        if amount_paid <= ZERO:
             payment_status = "unpaid"
 
-        else:
+        elif amount_paid < grand_total:
             payment_status = "partial"
+
+        else:
+            payment_status = "paid"
 
         # -------------------------------------------------
         # 7. GENERATE MEDICINE BILL NUMBER
